@@ -4,9 +4,9 @@
 
 # Receive Mail Tool
 
-### 收码台 · Hotmail / Outlook 邮箱验证码工作台
+### 收码台 · 多邮箱验证码工作台
 
-批量导入已授权的 Hotmail / Outlook.com 邮箱。<br />
+支持 Hotmail / Outlook、Gmail、QQ、163 和自定义 IMAP 邮箱。<br />
 桌面版按批收信。服务器版提供 Web 管理台、单邮箱监听和 Webhook 回调。
 
 [![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-5b8b49.svg)](https://www.python.org/downloads/)
@@ -31,12 +31,15 @@
 | 功能 | 说明 |
 | --- | --- |
 | 批量导入 | 从 TXT 或剪贴板导入邮箱，自动编号，支持按编号或地址搜索。 |
+| 多服务商 | 微软邮箱使用 OAuth。Gmail、QQ、163 和自建邮箱通过 TLS IMAP 收信，可混合分批监听。 |
 | 分批监听 | 每批最多 20 个邮箱。完成一批后标记为已用，并选中下一批未用邮箱。 |
 | 验证码提取 | 检查收件箱和垃圾箱，按邮件送达时间显示本批最新一条验证码。可打开邮件正文核对。 |
 | 一键复制 | 复制邮箱地址或验证码。列表会高亮最近复制的邮箱。 |
 | 本地管理 | 查看单个邮箱的近期邮件，按使用状态筛选，从回收站恢复或彻底移除本地记录。 |
 
 ## 快速开始
+
+多服务商接入使用当前仓库源码，桌面版与服务器版均已提供导入入口。`2026.11.07` 发行包提供 Hotmail / Outlook 收码功能。
 
 ### Windows 免安装版
 
@@ -83,13 +86,45 @@ cd Receive-Mail-Tool
 ### 查收第一批验证码
 
 1. 点击 **导入邮箱**，粘贴账号信息或选择 TXT 文件。一行对应一个邮箱。
-2. 在列表勾选本批邮箱，点击 **开始监听**。通过 **收信设置** 可选择 Graph 或 IMAP。
+2. 在列表勾选本批邮箱，点击 **开始监听**。默认自动选择协议，Graph / IMAP 选项用于微软邮箱，其他邮箱始终使用自己的 IMAP 配置。
 3. 在 **本批最新验证码** 查看结果。点击 **复制验证码**，或打开 **邮件详情** 核对原文。
 4. 点击 **完成本批 → 下一批**，标记本批已用并选择下一批。如果监听正在运行，工具会接着监听下一批。
 
 ## 邮箱授权
 
-支持本人拥有或获授权管理的 Hotmail 和 Outlook.com 个人邮箱。导入时需要配对的 OAuth 应用 `client_id` 和邮箱 `refresh_token`。四段之间使用 `----` 分隔。
+在导入窗口选择邮箱类型，每次可批量导入同一服务商的邮箱。不同服务商可在同一个邮箱列表里使用。
+
+| 邮箱类型 | 收信服务器 | 导入凭据 |
+| --- | --- | --- |
+| Hotmail / Outlook | Microsoft Graph 或 `outlook.office365.com:993` | OAuth `client_id` 与 `refresh_token` |
+| Gmail | `imap.gmail.com:993`，SSL/TLS | Google 应用专用密码 |
+| QQ 邮箱 | `imap.qq.com:993`，SSL/TLS | 开启 IMAP 后生成的邮箱授权码 |
+| 163 邮箱 | `imap.163.com:993`，SSL/TLS | 开启 IMAP 后生成的客户端授权码 |
+| 自建 / 其他 IMAP | 在导入窗口填写服务器、端口和 SSL/TLS 或 STARTTLS | 邮箱密码、应用专用密码或服务商授权码，可指定登录用户名 |
+
+### Gmail、QQ、163 和自建邮箱
+
+每行使用两段格式。
+
+```text
+demo@example.com----YOUR_APP_PASSWORD_OR_AUTHORIZATION_CODE
+```
+
+自建邮箱登录用户名与邮件地址不同时，可增加第三段。
+
+```text
+demo@example.com----YOUR_MAIL_PASSWORD----YOUR_LOGIN_USERNAME
+```
+
+Gmail 使用启用两步验证后生成的应用专用密码。是否可生成应用专用密码取决于账号与组织策略。服务器参数与授权准备可参考 Google 官方说明。[Google 应用专用密码](https://support.google.com/accounts/answer/185833)、[Gmail IMAP 参数](https://developers.google.com/workspace/gmail/imap/imap-smtp)
+
+QQ 和 163 需在邮箱设置中开启 IMAP，并生成用于第三方客户端的授权码。163 连接会发送 IMAP ID 以标识客户端。[QQ 邮箱帮助](https://service.mail.qq.com/)、[网易邮箱帮助](https://help.mail.163.com/)
+
+自建邮箱可使用 SSL/TLS（通常为 993）或 STARTTLS（通常为 143），端口可调整。连接会验证服务器证书。授权码和 IMAP 登录密码保存在本地数据库，列表接口仅返回邮箱信息。
+
+### Hotmail / Outlook
+
+导入时需要配对的 OAuth 应用 `client_id` 和邮箱 `refresh_token`。四段之间使用 `----` 分隔。
 
 ```text
 demo@example.com----unused----YOUR_CLIENT_ID----YOUR_REFRESH_TOKEN
@@ -117,9 +152,9 @@ demo@example.com----unused----YOUR_CLIENT_ID----YOUR_REFRESH_TOKEN
 
 ## 本机数据
 
-网页默认仅允许本机访问，收信请求直接发送给微软。程序以只读方式查收，邮箱管理操作只影响本地数据。
+网页默认仅允许本机访问，收信请求直接发送给对应邮箱服务商。程序以只读方式查收，邮箱管理操作只影响本地数据。
 
-账号、刷新令牌、邮件缓存和邮箱状态保存在 `.mailtool/accounts.sqlite3`。数据库未加密，请勿上传或分享 `.mailtool`。升级时先关闭工具，再将旧版的 `.mailtool` 复制到新版程序目录。
+账号、刷新令牌、IMAP 登录凭据、邮件缓存和邮箱状态保存在 `.mailtool/accounts.sqlite3`。数据库未加密，请勿上传或分享 `.mailtool`。升级时先关闭工具，再将旧版的 `.mailtool` 复制到新版程序目录。已有数据库会自动添加多服务商字段，旧邮箱按微软 OAuth 配置继续读取。
 
 <details>
 <summary>Windows 局域网只读诊断</summary>

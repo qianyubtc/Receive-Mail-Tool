@@ -34,7 +34,7 @@
         <button id="import-open" class="button subtle">导入邮箱</button>
         <button id="manage" class="button subtle">管理邮箱</button>
         <details class="receive-options"><summary>收信设置</summary><div class="receive-fields">
-          <label>协议 <select id="protocol"><option value="graph">Graph</option><option value="imap">IMAP</option></select></label>
+          <label>协议 <select id="protocol"><option value="auto">自动</option><option value="graph">Graph（微软）</option><option value="imap">IMAP</option></select></label>
           <label>间隔 <select id="interval"><option value="5">5 秒</option><option value="10" selected>10 秒</option><option value="15">15 秒</option><option value="30">30 秒</option></select></label>
           <label class="recent-option"><input id="include-recent" type="checkbox"> 显示监听前 10 分钟的邮件</label>
           <span id="batch-progress"></span>
@@ -57,7 +57,36 @@
     </section>
   </main>
 
-  <dialog id="import-dialog"><form id="import-form"><div class="dialog-heading"><div><span class="section-label">IMPORT ACCOUNTS</span><h2>批量导入邮箱</h2></div><button id="import-close" type="button" class="icon-button" aria-label="关闭导入">×</button></div><p>粘贴账号信息，一行一个。</p><label for="import-text" class="format-label">邮箱----密码----client_id----refresh_token</label><textarea id="import-text" rows="9" spellcheck="false" autocomplete="off" placeholder="将账号内容粘贴到这里…" required></textarea><div class="import-help">密码不参与收信，也不会保存。重复邮箱会更新凭证。</div><div id="import-error" class="notice error" role="alert" hidden></div><div class="dialog-footer"><input id="import-file" type="file" accept=".txt,text/plain" hidden><button id="choose-file" class="button subtle" type="button">选择 TXT 文件</button><button id="import-submit" class="button primary" type="submit">导入邮箱</button></div></form></dialog>
+  <dialog id="import-dialog">
+    <form id="import-form">
+      <div class="dialog-heading"><div><span class="section-label">IMPORT ACCOUNTS</span><h2>批量导入邮箱</h2></div><button id="import-close" type="button" class="icon-button" aria-label="关闭导入">×</button></div>
+      <p>选择邮箱类型，粘贴账号信息或选择 TXT，一行一个。</p>
+      <label for="import-provider">邮箱类型</label>
+      <select id="import-provider">
+        <option value="microsoft">Hotmail / Outlook（OAuth）</option>
+        <option value="gmail">Gmail</option>
+        <option value="qq">QQ 邮箱</option>
+        <option value="163">163 邮箱</option>
+        <option value="custom">自建 / 其他 IMAP 邮箱</option>
+      </select>
+      <div id="import-custom" hidden>
+        <label for="import-host">IMAP 服务器</label>
+        <input id="import-host" placeholder="mail.example.com" required disabled autocomplete="off" spellcheck="false">
+        <label for="import-security">连接安全</label>
+        <select id="import-security" disabled>
+          <option value="ssl">SSL/TLS</option>
+          <option value="starttls">STARTTLS</option>
+        </select>
+        <label for="import-port">端口</label>
+        <input id="import-port" type="number" value="993" min="1" max="65535" required disabled>
+      </div>
+      <label id="import-format" for="import-text" class="format-label">邮箱----密码----client_id----refresh_token</label>
+      <textarea id="import-text" rows="9" spellcheck="false" autocomplete="off" placeholder="将账号内容粘贴到这里…" required></textarea>
+      <div id="import-help" class="import-help">使用 Microsoft OAuth 收信，第二段密码不会保存。</div>
+      <div id="import-error" class="notice error" role="alert" hidden></div>
+      <div class="dialog-footer"><input id="import-file" type="file" accept=".txt,text/plain" hidden><button id="choose-file" class="button subtle" type="button">选择 TXT 文件</button><button id="import-submit" class="button primary" type="submit">导入邮箱</button></div>
+    </form>
+  </dialog>
   <dialog id="purge-dialog" aria-labelledby="purge-heading"><form id="purge-form"><div class="dialog-heading"><div><span class="section-label">DELETE PERMANENTLY</span><h2 id="purge-heading">确认彻底删除</h2></div><button id="purge-close" type="button" class="icon-button" aria-label="取消彻底删除">×</button></div><p id="purge-description"></p><div id="purge-list" class="purge-list"></div><p class="purge-warning">将移除本地账号、刷新令牌、邮件缓存和验证码记录，无法从回收站恢复。邮箱服务器上的邮件不受影响。</p><div id="purge-error" class="notice error" role="alert" hidden></div><div class="dialog-footer"><button id="purge-cancel" class="button subtle" type="button">取消</button><button id="purge-confirm" class="button danger-button" type="submit">确认彻底删除</button></div></form></dialog>
   <div id="toast" class="toast" role="status" hidden></div>
 </body>

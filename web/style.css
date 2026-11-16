@@ -128,3 +128,20 @@ body {min-height:100dvh}
   .workspace-actions {padding:8px 9px}
   .workspace-actions .mail-detail[open] {max-height:min(36dvh, 420px); overflow:auto}
 }
+
+#import-form > label:not(.format-label), #import-custom label {
+  display: block;
+  margin: 12px 0 6px;
+  font-size: 12px;
+  color: #4d6655;
+}
+#import-provider, #import-custom input, #import-custom select {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid #dce6dd;
+  border-radius: 8px;
+  background: #fcfdfb;
+  color: #4d6655;
+  font: inherit;
+}
+#import-format { margin-top: 12px; }

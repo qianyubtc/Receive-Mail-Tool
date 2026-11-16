@@ -67,13 +67,18 @@ class Watch:
 
 
 class MailReader:
-    def __init__(self, service, protocol, interval):
+    def __init__(self, service, protocol, interval, store=None):
         self.service = service
         self.protocol = protocol
         self.interval = interval
+        self.store = store
 
     def messages(self, watch):
+        account = self.store.account(watch.account_id) if self.store else None
+        microsoft = account is None or account.provider == "microsoft"
         protocols = ("imap", "graph") if self.protocol == "auto" else (self.protocol,)
+        if not microsoft:
+            protocols = ("imap",)
         for protocol in protocols:
             failures = 0
             while watch.listening():
@@ -82,7 +87,7 @@ class MailReader:
                     if not watch.listening():
                         return
                     if protocol == "imap":
-                        yield from self._imap(watch, address, token)
+                        yield from self._imap(watch, address, token, account)
                         return
                     yield from self._graph(watch, token)
                     failures = 0
@@ -92,7 +97,7 @@ class MailReader:
                     reason = mail.diagnostic_reason(exc)
                     retry_after = getattr(exc, "retry_after", 0)
                     # Respect rate limits. Otherwise try Graph if IMAP cannot be used.
-                    if not retry_after and protocol == "imap" and self.protocol == "auto":
+                    if not retry_after and microsoft and protocol == "imap" and self.protocol == "auto":
                         break
                     if reason in {"authorization_rejected", "interactive_signin_required", "permission_denied",
                                   "imap_authentication_or_protocol"}:
@@ -116,16 +121,16 @@ class MailReader:
         if len(errors) == len(mail.MAIL_FOLDERS):
             raise errors[0]
 
-    def _imap(self, watch, address, token):
-        client = mail.imap_connect()
+    def _imap(self, watch, address, token, account=None):
+        client = mail.imap_connect(account)
         try:
             if not watch.listening():
                 return
             try:
-                mail.imap_authenticate(client, address, token)
+                mail.imap_authenticate(client, address, token, account=account)
             except imaplib.IMAP4.error:
                 self.service.forget([watch.account_id])
-                raise mail.MailError("IMAP 认证失败，请检查邮箱授权") from None
+                raise mail.MailError("IMAP 认证失败，请检查邮箱授权、应用专用密码或授权码") from None
             can_idle = hasattr(client, "idle") and "IDLE" in client.capabilities
             since_day = (datetime.fromtimestamp(watch.since, timezone.utc) - timedelta(days=1)).date()
             month = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()[since_day.month - 1]
@@ -294,7 +299,7 @@ class ServerSettings:
             raise ValueError("Webhook 签名密钥至少需要 32 字节，最多 1024 字节")
 
     def _runtime(self, values):
-        reader = MailReader(self.service, values["protocol"], values["interval"])
+        reader = MailReader(self.service, values["protocol"], values["interval"], self.store)
         url, secret = values["webhook_url"], values["webhook_secret"]
         webhook = Webhook(url, secret) if url and secret else None
         return reader, webhook, values["timeout"]
@@ -597,7 +602,11 @@ class APIHandler(BaseHTTPRequestHandler):
             content = payload.get("text")
             if not isinstance(content, str):
                 raise ValueError("请输入邮箱清单")
-            result = self.server.monitor.import_accounts(self.server.store, mail.parse_accounts(content))
+            accounts = mail.parse_accounts(
+                content, provider=payload.get("provider", "microsoft"), imap_host=payload.get("imap_host", ""),
+                imap_port=payload.get("imap_port", 993), imap_security=payload.get("imap_security", "ssl"),
+            )
+            result = self.server.monitor.import_accounts(self.server.store, accounts)
             self.reply(200, result)
         elif self.path == "/admin/api/watches":
             self._start_watch(payload, notify=False)
@@ -655,6 +664,10 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     importer = commands.add_parser("import", help="导入邮箱 TXT")
     importer.add_argument("file", type=Path)
+    importer.add_argument("--provider", choices=mail.PROVIDERS, default="microsoft")
+    importer.add_argument("--imap-host", default="")
+    importer.add_argument("--imap-port", type=int, default=993)
+    importer.add_argument("--imap-security", choices=("ssl", "starttls"), default="ssl")
     serve = commands.add_parser("serve", help="启动单邮箱监听 API")
     serve.add_argument("--port", type=int, default=8770)
     serve.add_argument("--protocol", choices=("auto", "imap", "graph"), default="auto")
@@ -663,7 +676,10 @@ def main():
     args = parser.parse_args()
     if args.command == "import":
         try:
-            accounts = mail.parse_accounts(args.file.read_text(encoding="utf-8-sig"))
+            accounts = mail.parse_accounts(
+                args.file.read_text(encoding="utf-8-sig"), provider=args.provider,
+                imap_host=args.imap_host, imap_port=args.imap_port, imap_security=args.imap_security,
+            )
             print(json.dumps(mail.Store(args.data).import_accounts(accounts), ensure_ascii=False))
         except (OSError, ValueError, mail.MailError) as exc:
             parser.exit(1, f"导入失败：{exc}\n")

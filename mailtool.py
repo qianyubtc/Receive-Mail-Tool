@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local Microsoft OAuth2 verification-code reader."""
+"""Local verification-code reader for Microsoft OAuth2 and TLS IMAP mailboxes."""
 
 import argparse
 import email.policy
@@ -36,6 +36,8 @@ GRAPH_URL = "https://graph.microsoft.com/v1.0/me/mailFolders"
 TIMEOUT = 15
 APP_VERSION = "2026.11.06-compact.1"
 MAX_BATCH_SIZE = 20
+IMAP_PRESETS = {"gmail": "imap.gmail.com", "qq": "imap.qq.com", "163": "imap.163.com"}
+PROVIDERS = ("microsoft", "gmail", "qq", "163", "custom")
 
 
 class MailError(Exception):
@@ -65,22 +67,63 @@ class Account:
     refresh_token: str = field(repr=False)
     id: int = 0
     revision: int = 0
+    provider: str = "microsoft"
+    imap_host: str = ""
+    imap_port: int = 993
+    imap_security: str = "ssl"
+    imap_username: str = ""
+    imap_password: str = field(default="", repr=False)
 
 
-def parse_accounts(text):
+def parse_accounts(text, *, provider="microsoft", imap_host="", imap_port=993, imap_security="ssl"):
+    if provider not in PROVIDERS:
+        raise MailError("请选择支持的邮箱类型")
+    if provider != "microsoft":
+        imap_host = IMAP_PRESETS.get(provider, imap_host)
+        if provider != "custom":
+            imap_port, imap_security = 993, "ssl"
+        if not isinstance(imap_host, str) or not imap_host or len(imap_host) > 253:
+            raise MailError("请填写 IMAP 服务器域名或 IP 地址")
+        try:
+            ipaddress.ip_address(imap_host)
+        except ValueError:
+            try:
+                imap_host = imap_host.encode("idna").decode("ascii")
+            except UnicodeError:
+                raise MailError("IMAP 服务器域名无效") from None
+            if not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?", imap_host):
+                raise MailError("IMAP 服务器只填写域名或 IP，不带协议和路径")
+        if type(imap_port) is not int or not 1 <= imap_port <= 65535:
+            raise MailError("IMAP 端口须为 1–65535 的整数")
+        if imap_security not in ("ssl", "starttls"):
+            raise MailError("IMAP 连接请选择 SSL/TLS 或 STARTTLS")
     accounts = {}
     for number, line in enumerate(text.lstrip("\ufeff").splitlines(), 1):
         if not line.strip():
             continue
         parts = [part.strip() for part in line.split("----", 3)]
-        if len(parts) != 4 or not all(parts[i] for i in (0, 2, 3)):
-            raise MailError("第 %s 行格式错误，应为：邮箱----密码----client_id----refresh_token" % number)
-        address, _password, client_id, token = parts
+        if provider == "microsoft":
+            if len(parts) != 4 or not all(parts[i] for i in (0, 2, 3)):
+                raise MailError("第 %s 行格式错误，应为：邮箱----密码----client_id----refresh_token" % number)
+            address, _password, client_id, token = parts
+            account = Account(address, client_id, token)
+        else:
+            if len(parts) not in (2, 3) or not all(parts) or (len(parts) == 3 and provider != "custom"):
+                raise MailError("第 %s 行格式错误，应为：邮箱----应用专用密码或授权码。自建邮箱可再加 ----登录用户名" % number)
+            address, password = parts[:2]
+            if provider == "gmail":
+                password = password.replace(" ", "")
+                if not password:
+                    raise MailError("第 %s 行应用专用密码为空" % number)
+            account = Account(address, "", "", provider=provider, imap_host=imap_host,
+                              imap_port=imap_port, imap_security=imap_security,
+                              imap_username=parts[2] if len(parts) == 3 else address, imap_password=password)
         if not re.fullmatch(r"[^\s@\x00-\x1f]+@[^\s@\x00-\x1f]+\.[^\s@\x00-\x1f]+", address):
             raise MailError("第 %s 行邮箱地址格式错误" % number)
-        if any(ord(char) < 32 for char in client_id + token):
+        if any(ord(char) < 32 or ord(char) == 127 for char in
+               account.client_id + account.refresh_token + account.imap_password + account.imap_username):
             raise MailError("第 %s 行凭证包含无效字符" % number)
-        accounts[address.lower()] = Account(address, client_id, token)
+        accounts[address.lower()] = account
     if not accounts:
         raise MailError("请先粘贴账号，或选择包含账号信息的 TXT 文件")
     return list(accounts.values())
@@ -105,6 +148,16 @@ class Store:
             for name in ("deleted", "used", "revision"):
                 if name not in columns:
                     db.execute("ALTER TABLE accounts ADD COLUMN %s INTEGER NOT NULL DEFAULT 0" % name)
+            for name, definition in (
+                ("provider", "TEXT NOT NULL DEFAULT 'microsoft'"),
+                ("imap_host", "TEXT NOT NULL DEFAULT ''"),
+                ("imap_port", "INTEGER NOT NULL DEFAULT 993"),
+                ("imap_security", "TEXT NOT NULL DEFAULT 'ssl'"),
+                ("imap_username", "TEXT NOT NULL DEFAULT ''"),
+                ("imap_password", "TEXT NOT NULL DEFAULT ''"),
+            ):
+                if name not in columns:
+                    db.execute("ALTER TABLE accounts ADD COLUMN %s %s" % (name, definition))
             db.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value INTEGER NOT NULL)")
             next_id = db.execute("SELECT COALESCE(MAX(id),0)+1 FROM accounts").fetchone()[0]
             db.execute("INSERT OR IGNORE INTO settings(key,value) VALUES('next_account_id',?)", (next_id,))
@@ -131,16 +184,20 @@ class Store:
             db.execute("BEGIN IMMEDIATE")
             next_id = db.execute("SELECT value FROM settings WHERE key='next_account_id'").fetchone()[0]
             for account in accounts:
+                credentials = (account.client_id, account.refresh_token, account.provider, account.imap_host,
+                               account.imap_port, account.imap_security, account.imap_username, account.imap_password)
                 exists = db.execute("SELECT id FROM accounts WHERE email=?", (account.email,)).fetchone()
                 if exists:
-                    db.execute("""UPDATE accounts SET client_id=?,refresh_token=?,error='',
+                    db.execute("""UPDATE accounts SET client_id=?,refresh_token=?,provider=?,imap_host=?,
+                        imap_port=?,imap_security=?,imap_username=?,imap_password=?,error='',
                         messages='[]',checked_at=NULL,protocol='',warnings='[]',deleted=0,
                         revision=revision+1 WHERE id=?""",
-                        (account.client_id, account.refresh_token, exists[0]))
+                        (*credentials, exists[0]))
                     updated += 1
                 else:
-                    db.execute("INSERT INTO accounts(id,email,client_id,refresh_token) VALUES(?,?,?,?)",
-                               (next_id, account.email, account.client_id, account.refresh_token))
+                    db.execute("""INSERT INTO accounts(id,email,client_id,refresh_token,provider,imap_host,
+                        imap_port,imap_security,imap_username,imap_password) VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                        (next_id, account.email, *credentials))
                     next_id += 1
                     added += 1
             db.execute("UPDATE settings SET value=? WHERE key='next_account_id'", (next_id,))
@@ -148,7 +205,8 @@ class Store:
 
     def account(self, account_id):
         with self.connect() as db:
-            row = db.execute("SELECT email,client_id,refresh_token,id,revision FROM accounts WHERE id=? AND deleted=0", (account_id,)).fetchone()
+            row = db.execute("""SELECT email,client_id,refresh_token,id,revision,provider,imap_host,
+                imap_port,imap_security,imap_username,imap_password FROM accounts WHERE id=? AND deleted=0""", (account_id,)).fetchone()
         if not row:
             raise MailError("邮箱不存在，请重新选择")
         return Account(*row)
@@ -487,11 +545,38 @@ def parse_mime(raw, uid, folder, internal_date=""):
             "folder": folder, "body": body[:100000], **extract_code(subject, body)}
 
 
-def imap_connect():
-    return imaplib.IMAP4_SSL("outlook.office365.com", 993, ssl_context=ssl.create_default_context(), timeout=TIMEOUT)
+def imap_connect(account=None):
+    context = ssl.create_default_context()
+    if account is None or account.provider == "microsoft":
+        return imaplib.IMAP4_SSL("outlook.office365.com", 993, ssl_context=context, timeout=TIMEOUT)
+    if account.imap_security == "ssl":
+        return imaplib.IMAP4_SSL(account.imap_host, account.imap_port, ssl_context=context, timeout=TIMEOUT)
+    client = imaplib.IMAP4(account.imap_host, account.imap_port, timeout=TIMEOUT)
+    try:
+        client.starttls(ssl_context=context)
+        return client
+    except (imaplib.IMAP4.error, OSError, EOFError):
+        try:
+            client.shutdown()
+        except OSError:
+            pass
+        raise
 
 
-def imap_authenticate(client, address, access_token):
+def imap_authenticate(client, address, access_token, *, account=None):
+    if account is not None and account.provider != "microsoft":
+        username = account.imap_username or address
+        if username.isascii() and access_token.isascii():
+            client.login(username, access_token)
+        else:
+            auth = ("\0" + username + "\0" + access_token).encode("utf-8")
+            replies = iter((auth, b""))
+            client.authenticate("PLAIN", lambda _: next(replies, b""))
+        if account.provider == "163":
+            status, _ = client.xatom("ID", '("name" "Receive-Mail-Tool" "version" "1.0")')
+            if status != "OK":
+                raise imaplib.IMAP4.error("IMAP client identification failed")
+        return
     auth = ("user=%s\x01auth=Bearer %s\x01\x01" % (address, access_token)).encode()
     # Terminate a failed XOAUTH2 challenge without resending the token.
     replies = iter((auth, b""))
@@ -499,7 +584,7 @@ def imap_authenticate(client, address, access_token):
 
 
 def imap_junk_folders(client):
-    junk = ["Junk", '"Junk Email"']
+    junk = ["Junk", '"Junk Email"', "Spam"]
     status, folders = client.list()
     if status == "OK":
         for folder in folders or []:
@@ -511,13 +596,13 @@ def imap_junk_folders(client):
     return junk
 
 
-def imap_messages(address, access_token):
+def imap_messages(address, access_token, *, account=None):
     client = None
     phase = "connect"
     try:
-        client = imap_connect()
+        client = imap_connect(account)
         phase = "authenticate"
-        imap_authenticate(client, address, access_token)
+        imap_authenticate(client, address, access_token, account=account)
         phase = "list_folders"
         junk = imap_junk_folders(client)
         messages, warnings = [], []
@@ -550,8 +635,8 @@ def imap_messages(address, access_token):
         return messages, warnings
     except (imaplib.IMAP4.error, OSError, EOFError, ValueError):
         description = {"connect": "IMAP 连接失败，请检查网络或端口是否可用",
-                       "authenticate": "IMAP 认证失败，请确认授权有效且邮箱已开通 IMAP",
-                       "parse": "IMAP 邮件已读取，但正文解析失败"}.get(phase, "IMAP 读取失败，请稍后重试或切换 Graph")
+                       "authenticate": "IMAP 认证失败，请检查 OAuth 授权、应用专用密码或授权码，并确认邮箱已开通 IMAP",
+                       "parse": "IMAP 邮件已读取，但正文解析失败"}.get(phase, "IMAP 读取失败，请检查网络和邮箱设置后重试")
         error = MailError(description)
         error.imap_stage = phase
         raise error from None
@@ -613,26 +698,33 @@ class MailService:
         account_lock = self._acquire_account(account_id)
         try:
             account = self.store.account(account_id)
-            return account.email, self._access_token(account, protocol)
+            credential = self._access_token(account, protocol) if account.provider == "microsoft" else account.imap_password
+            return account.email, credential
         finally:
             account_lock.release()
 
     def fetch(self, account_id, protocol):
-        if protocol not in ("graph", "imap"):
+        if protocol not in ("auto", "graph", "imap"):
             raise MailError("不支持的收信协议")
         account_lock = self._acquire_account(account_id)
         self.slots.acquire()
         started, stage = time.monotonic(), "token_refresh"
-        if self.diagnostics:
-            self.diagnostics.emit("fetch_started", account_id=account_id, protocol=protocol)
         try:
             account = self.store.account(account_id)
-            access_token = self._access_token(account, protocol)
+            if account.provider != "microsoft":
+                protocol = "imap"
+            elif protocol == "auto":
+                protocol = "graph"
+            if self.diagnostics:
+                self.diagnostics.emit("fetch_started", account_id=account_id, protocol=protocol)
+            access_token = self._access_token(account, protocol) if account.provider == "microsoft" else account.imap_password
             stage = "read_messages"
             if protocol == "graph":
                 messages, warnings = graph_messages(access_token)
-            else:
+            elif account.provider == "microsoft":
                 messages, warnings = imap_messages(account.email, access_token)
+            else:
+                messages, warnings = imap_messages(account.email, access_token, account=account)
             messages.sort(key=lambda item: timestamp(item.get("received_at")), reverse=True)
             stage = "save_messages"
             result = self.store.save_messages(account_id, messages, protocol, warnings, account.revision)
@@ -680,7 +772,7 @@ class BatchMonitor:
 
     def start(self, ids, protocol="graph", interval=10):
         ids = validate_ids(ids)
-        if protocol not in ("graph", "imap") or type(interval) is not int or not 5 <= interval <= 300:
+        if protocol not in ("auto", "graph", "imap") or type(interval) is not int or not 5 <= interval <= 300:
             raise MailError("协议或刷新间隔无效")
         available = {item["id"] for item in self.store.accounts()}
         if not set(ids).issubset(available):
@@ -816,7 +908,7 @@ class DiagnosticLog:
     INTS = {"account_id", "message_count", "code_count", "warning_count", "batch_size",
             "interval", "elapsed_ms", "port", "code_length_min", "code_length_max"}
     TAGS = {
-        "protocol": {"graph", "imap"},
+        "protocol": {"auto", "graph", "imap"},
         "folder": {"inbox", "junk", "unknown"},
         "imap_stage": {"connect", "authenticate", "list_folders", "select_folder", "search", "fetch", "parse"},
         "stage": {"token_refresh", "read_messages", "save_messages", "fetch"},
@@ -1022,7 +1114,10 @@ class Handler(BaseHTTPRequestHandler):
                 text = payload.get("text")
                 if not isinstance(text, str):
                     raise MailError("导入内容应为文本")
-                result = self.server.store.import_accounts(parse_accounts(text))
+                result = self.server.store.import_accounts(parse_accounts(
+                    text, provider=payload.get("provider", "microsoft"), imap_host=payload.get("imap_host", ""),
+                    imap_port=payload.get("imap_port", 993), imap_security=payload.get("imap_security", "ssl"),
+                ))
                 self.server.service.forget()
                 self.server.monitor.wake()
                 self.send_data(200, result)

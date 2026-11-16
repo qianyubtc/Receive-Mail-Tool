@@ -372,7 +372,24 @@ function renderCode() {
   $("checked-time").textContent = state.lastCheck ? "上次查收 " + formattedDate(state.lastCheck) : "尚未查收";
 }
 
-function openImport() { notice("import-error", ""); $("import-dialog").showModal(); $("import-text").focus(); }
+function updateImportOptions() {
+  const provider = $("import-provider").value;
+  const custom = provider === "custom";
+  $("import-custom").hidden = !custom;
+  for (const id of ["import-host", "import-security", "import-port"]) $(id).disabled = !custom;
+  $("import-format").textContent = provider === "microsoft"
+    ? "邮箱----密码----client_id----refresh_token" : custom
+      ? "邮箱----密码或授权码（可再加 ----登录用户名）" : "邮箱----应用专用密码或授权码";
+  $("import-help").textContent = provider === "microsoft"
+    ? "使用 Microsoft OAuth 收信，第二段密码不会保存。"
+    : "Gmail 使用应用专用密码，QQ / 163 使用授权码并开通 IMAP。IMAP 登录凭据会保存在数据库中。";
+}
+function openImport() {
+  notice("import-error", "");
+  updateImportOptions();
+  $("import-dialog").showModal();
+  $("import-text").focus();
+}
 function choosePage(change) {
   state.page += change; state.selection = new Set(pageAccounts().map((item) => item.id));
   renderAccounts(); $("accounts").scrollTop = 0; updateControls();
@@ -416,6 +433,10 @@ $("copy-email").addEventListener("click", () => {
 $("copy-code").addEventListener("click", () => copy(state.currentCode, "验证码")); $("refresh").addEventListener("click", fetchMessages);
 $("next-account").addEventListener("click", () => { const next = state.accounts.find((item) => item.id > state.active); if (next) selectAccount(next.id); });
 $("import-open").addEventListener("click", openImport); $("import-close").addEventListener("click", () => $("import-dialog").close());
+$("import-provider").addEventListener("change", updateImportOptions);
+$("import-security").addEventListener("change", () => {
+  $("import-port").value = $("import-security").value === "starttls" ? "143" : "993";
+});
 $("choose-file").addEventListener("click", () => $("import-file").click());
 $("import-file").addEventListener("change", async () => {
   const file = $("import-file").files[0]; if (!file) return;
@@ -425,7 +446,13 @@ $("import-file").addEventListener("change", async () => {
 $("import-form").addEventListener("submit", async (event) => {
   event.preventDefault(); $("import-submit").disabled = true; notice("import-error", "");
   try {
-    const result = await api("/api/import", { text: $("import-text").value });
+    const result = await api("/api/import", {
+      text: $("import-text").value,
+      provider: $("import-provider").value,
+      imap_host: $("import-host").value.trim(),
+      imap_port: Number($("import-port").value),
+      imap_security: $("import-security").value,
+    });
     state.trash = false; state.page = 0; $("search").value = ""; $("account-filter").value = "all";
     await loadAccounts(); if (!state.batch.running) state.selection = new Set(pageAccounts().map((item) => item.id));
     $("import-dialog").close(); $("import-text").value = ""; renderAccounts(); updateControls();

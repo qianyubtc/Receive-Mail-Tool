@@ -24,13 +24,15 @@ python3 mailtool_server.py serve
 
 同机打开 `http://127.0.0.1:8770/admin`，跨机器访问时打开 HTTPS 域名下的 `/admin`。用 `MAILTOOL_ADMIN_TOKEN` 登录。
 
-1. 点 **导入邮箱**，粘贴邮箱清单或选择 TXT 文件。每行一个邮箱，格式与桌面版相同。
+1. 点 **导入邮箱**，选择微软、Gmail、QQ、163 或自定义 IMAP，再粘贴邮箱清单或选择 TXT 文件。每行一个邮箱，格式与桌面版相同。自定义 IMAP 可填写服务器、端口和 TLS 方式。
 2. 选中邮箱，点 **开始监听**，再触发验证码发送。收到后可在页面复制验证码。
 3. 点 **收信设置** 修改协议、补查间隔、监听时长、Webhook 地址或签名密钥。设置保存到数据库，从下一次监听开始生效。
 
 ```text
 demo@example.com----unused----YOUR_CLIENT_ID----YOUR_REFRESH_TOKEN
 ```
+
+以上四段格式用于微软 OAuth。Gmail、QQ、163 和自定义 IMAP 使用 `邮箱----应用专用密码或授权码`，自定义 IMAP 可增加第三段登录用户名。账号准备和连接方式见 [邮箱授权说明](README.md#邮箱授权)。
 
 网页手动监听只在管理页显示结果。业务 API 启动的监听在管理页显示结果，并向 Webhook 推送。验证码在当前任务中最多显示 5 分钟。导入同一个邮箱会更新它的凭证，并停止该邮箱正在运行的任务。
 
@@ -40,7 +42,17 @@ demo@example.com----unused----YOUR_CLIENT_ID----YOUR_REFRESH_TOKEN
 python3 mailtool_server.py import /path/to/accounts.txt
 ```
 
-默认数据库位于 `.mailtool/server.sqlite3`。导入和启动也可以传同一个 `--data /path/to/server.sqlite3`，参数放在子命令之前。数据库内含邮箱刷新令牌与保存的回调配置。
+其他服务商可指定类型，自定义 IMAP 还需提供连接参数。
+
+```sh
+python3 mailtool_server.py import /path/to/gmail.txt --provider gmail
+python3 mailtool_server.py import /path/to/qq.txt --provider qq
+python3 mailtool_server.py import /path/to/163.txt --provider 163
+python3 mailtool_server.py import /path/to/custom.txt --provider custom \
+  --imap-host mail.example.com --imap-port 993 --imap-security ssl
+```
+
+默认数据库位于 `.mailtool/server.sqlite3`。导入和启动也可以传同一个 `--data /path/to/server.sqlite3`，参数放在子命令之前。数据库内含邮箱刷新令牌、IMAP 登录凭据与保存的回调配置。
 
 ### Webhook 配置
 
@@ -53,7 +65,7 @@ export MAILTOOL_WEBHOOK_URL='https://your-service.example/webhooks/mail-code'
 
 签名密钥可以用前面的随机令牌命令单独生成。远程回调使用 HTTPS，同机联调可以用 `http://127.0.0.1`。网页保存过的配置会覆盖初始配置。启动时省略管理令牌可关闭管理页，此时须预先配置 Webhook。
 
-默认先尝试 IMAP，IMAP 无法使用时切换到 Graph。Python 3.14 下，如果邮箱连接支持 IDLE，收件箱变更会触发查收，同时定期补查垃圾邮件。较早的 Python 使用同一条 IMAP 连接做增量查询。Graph 也按任务开始时间查新邮件。默认补查间隔 2 秒，监听时长 120 秒，可通过 `serve --interval` 和 `serve --timeout` 调整。也可以用 `--protocol graph` 或 `--protocol imap` 固定协议。
+微软邮箱默认先尝试 IMAP，IMAP 无法使用时切换到 Graph。其他服务商始终使用账号自身的 IMAP 配置。Python 3.14 下，如果邮箱连接支持 IDLE，收件箱变更会触发查收，同时定期补查垃圾邮件。较早的 Python 使用同一条 IMAP 连接做增量查询。Graph 也按任务开始时间查新邮件。默认补查间隔 2 秒，监听时长 120 秒，可通过 `serve --interval` 和 `serve --timeout` 调整。`--protocol graph` 和 `--protocol imap` 用于选择微软邮箱的协议。
 
 ## 调用
 

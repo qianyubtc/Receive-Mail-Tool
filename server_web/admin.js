@@ -222,13 +222,33 @@ $("copy-code").addEventListener("click", async () => {
   }
 });
 
+function updateImportOptions() {
+  const provider = $("import-provider").value;
+  const custom = provider === "custom";
+  $("import-custom").hidden = !custom;
+  for (const id of ["import-host", "import-security", "import-port"]) $(id).disabled = !custom;
+  $("import-format").textContent = provider === "microsoft"
+    ? "邮箱----密码----client_id----refresh_token" : custom
+      ? "邮箱----密码或授权码（可再加 ----登录用户名）" : "邮箱----应用专用密码或授权码";
+  $("import-help").textContent = provider === "microsoft"
+    ? "使用 Microsoft OAuth 收信，第二段密码不会保存。"
+    : "Gmail 使用应用专用密码，QQ / 163 使用授权码并开通 IMAP。IMAP 登录凭据会保存在数据库中。";
+}
+$("import-provider").addEventListener("change", updateImportOptions);
+$("import-security").addEventListener("change", () => {
+  $("import-port").value = $("import-security").value === "starttls" ? "143" : "993";
+});
 $("open-import").addEventListener("click", () => {
+  updateImportOptions();
   message("import-error");
   $("import-dialog").showModal();
   $("import-text").focus();
 });
 $("close-import").addEventListener("click", () => $("import-dialog").close());
-$("import-dialog").addEventListener("close", () => $("import-form").reset());
+$("import-dialog").addEventListener("close", () => {
+  $("import-form").reset();
+  updateImportOptions();
+});
 $("import-file").addEventListener("change", async (event) => {
   const file = event.currentTarget.files[0];
   if (!file) return;
@@ -252,7 +272,13 @@ $("import-form").addEventListener("submit", async (event) => {
   $("submit-import").disabled = true;
   message("import-error");
   try {
-    const data = await api("import", { text: $("import-text").value });
+    const data = await api("import", {
+      text: $("import-text").value,
+      provider: $("import-provider").value,
+      imap_host: $("import-host").value.trim(),
+      imap_port: Number($("import-port").value),
+      imap_security: $("import-security").value,
+    });
     $("import-dialog").close();
     await Promise.all([loadAccounts(), loadWatch()]);
     message("watch-note", "已导入 " + data.added + " 个邮箱，更新 " + data.updated + " 个");
